@@ -1,12 +1,14 @@
-# Message++ (Message Plus Plus)
+# Message Plus Voicenotes
 
 Voice note companion for Verizon Message+ on feature phones.
 
 Hold a hardware button while in a Message+ chat to record a voice note. Release to attach it to the conversation — works with both 1:1 and group chats (up to 20 people).
 
+Built and tested on the **Kyocera E4610 DuraXV LTE** (Android 7.1.1). May work on other devices with Verizon Message+ but is not tested elsewhere.
+
 ## How it works
 
-Message++ runs alongside the stock Message+ app without modifying it. It uses an Android AccessibilityService to detect when you're in a chat and intercept a hardware button press. When you hold the button it records audio; when you release it reads the recipient info from the screen and attaches the recording to the correct conversation.
+Message Plus Voicenotes runs alongside the stock Message+ app without modifying it. It uses an Android AccessibilityService to detect when you're in a chat and intercept a hardware button press. When you hold the button it records audio; when you release it reads the recipient info from the screen and attaches the recording to the correct conversation.
 
 ## Features
 
@@ -27,7 +29,7 @@ Message++ runs alongside the stock Message+ app without modifying it. It uses an
 
 1. Download the latest APK from [Releases](../../releases/latest)
 2. Install it on your phone
-3. Open Message++ and grant all permissions
+3. Open Message Plus Voicenotes and grant all permissions
 4. Enable the accessibility service
 5. (Optional) Set your preferred trigger button
 
