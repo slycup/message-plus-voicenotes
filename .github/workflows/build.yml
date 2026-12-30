@@ -22,8 +22,7 @@ jobs:
         uses: android-actions/setup-android@v3
 
       - name: Install SDK components
-        run: |
-          sdkmanager "build-tools;34.0.0" "platforms;android-34"
+        run: sdkmanager "build-tools;34.0.0" "platforms;android-34"
 
       - name: Decode keystore
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > release.keystore
@@ -37,6 +36,7 @@ jobs:
 
           mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex_out" "$OUT/apk"
 
+          # Compile resources
           "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/compiled_res.zip"
           "$BT/aapt2" link -o "$OUT/apk/base.apk" -I "$PLATFORM" \
             --manifest app/src/main/AndroidManifest.xml \
@@ -44,29 +44,28 @@ jobs:
             --min-sdk-version 23 --target-sdk-version 24 \
             "$OUT/compiled_res.zip"
 
+          # Compile Java
           find app/src/main/java -name "*.java" > "$OUT/sources.txt"
           echo "$OUT/gen/com/voicenote/ptt/R.java" >> "$OUT/sources.txt"
           javac -source 1.8 -target 1.8 -classpath "$PLATFORM" \
             -d "$OUT/classes" @"$OUT/sources.txt"
 
-          CLASS_FILES=$(find "$OUT/classes" -name "*.class" | tr '\n' ' ')
-          "$BT/d8" --lib "$PLATFORM" --min-api 23 --output "$OUT/dex_out" $CLASS_FILES
+          # Dex
+          "$BT/d8" --lib "$PLATFORM" --min-api 23 --output "$OUT/dex_out" \
+            $(find "$OUT/classes" -name "*.class")
 
+          # Add classes.dex into the APK zip
           cp "$OUT/apk/base.apk" "$OUT/apk/unsigned.apk"
-          cd "$OUT/apk" && zip unsigned.apk ../../"$OUT/dex_out/classes.dex" && cd ../..
-          # Fix: add classes.dex at the right path
-          cd "$OUT/apk" && mkdir -p tmp && cp unsigned.apk tmp/ && cd tmp && \
-            unzip -o unsigned.apk -d contents && \
-            cp ../../dex_out/classes.dex contents/ && \
-            cd contents && zip -r ../../final.apk . && cd ../.. && cd ../..
+          cd "$OUT/dex_out" && zip -j ../apk/unsigned.apk classes.dex && cd ../..
 
-          "$BT/zipalign" -f 4 "$OUT/apk/final.apk" "$OUT/apk/aligned.apk"
+          # Align and sign
+          "$BT/zipalign" -f 4 "$OUT/apk/unsigned.apk" "$OUT/apk/aligned.apk"
           "$BT/apksigner" sign \
             --ks release.keystore \
             --ks-key-alias "${{ secrets.KEY_ALIAS }}" \
             --ks-pass "pass:${{ secrets.KEYSTORE_PASSWORD }}" \
             --key-pass "pass:${{ secrets.KEY_PASSWORD }}" \
-            --out "$OUT/message-plus-plus.apk" \
+            --out "$OUT/ptt-voicenote.apk" \
             "$OUT/apk/aligned.apk"
 
       - name: Get version from tag
@@ -77,6 +76,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
-          name: Message++ ${{ steps.version.outputs.tag }}
+          name: Msg+ Voicenotes ${{ steps.version.outputs.tag }}
           generate_release_notes: true
-          files: build/message-plus-plus.apk
+          files: build/ptt-voicenote.apk
