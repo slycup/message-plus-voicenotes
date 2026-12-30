@@ -9,14 +9,20 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.StrictMode;
 import android.provider.Settings;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -42,6 +48,15 @@ public class MainActivity extends Activity {
     public static final int DEFAULT_KEYCODE = 287;
     public static final int DEFAULT_SCANCODE = 231;
 
+    private static final int BG_DARK = 0xFF2D2D3A;
+    private static final int BG_CARD = 0xFF3A3A4A;
+    private static final int ACCENT = 0xFF5566AA;
+    private static final int HIGHLIGHT = 0xFFFF6B6B;
+    private static final int TEXT_PRIMARY = 0xFFFFFFFF;
+    private static final int TEXT_DIM = 0xFFBBBBBB;
+    private static final int GREEN = 0xFF66DD77;
+    private static final int RED = 0xFFFF6B6B;
+
     private TextView statusText;
     private TextView buttonInfoText;
     private TextView updateText;
@@ -54,37 +69,73 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
+        if (getActionBar() != null) getActionBar().hide();
 
-        android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
-        layout.setOrientation(android.widget.LinearLayout.VERTICAL);
-        layout.setPadding(32, 32, 32, 32);
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setBackgroundColor(BG_DARK);
 
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(12, 8, 12, 12);
+
+        // --- Header ---
+        TextView title = new TextView(this);
+        try {
+            String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            title.setText("Msg+ Voicenotes  v" + ver);
+        } catch (Exception e) {
+            title.setText("Msg+ Voicenotes");
+        }
+        title.setTextSize(18);
+        title.setTextColor(TEXT_PRIMARY);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        title.setPadding(0, 0, 0, 4);
+        layout.addView(title);
+
+        // --- Status card ---
+        LinearLayout statusCard = makeCard();
         statusText = new TextView(this);
-        statusText.setTextSize(16);
-        layout.addView(statusText);
+        statusText.setTextSize(14);
+        statusText.setTextColor(TEXT_PRIMARY);
+        statusCard.addView(statusText);
+        layout.addView(statusCard);
 
-        TextView spacer = new TextView(this);
-        spacer.setText("\n");
-        layout.addView(spacer);
+        // --- Trigger button card ---
+        LinearLayout triggerCard = makeCard();
+
+        TextView triggerLabel = new TextView(this);
+        triggerLabel.setText("Trigger Button");
+        triggerLabel.setTextSize(13);
+        triggerLabel.setTextColor(HIGHLIGHT);
+        triggerLabel.setTypeface(null, Typeface.BOLD);
+        triggerCard.addView(triggerLabel);
 
         buttonInfoText = new TextView(this);
         buttonInfoText.setTextSize(14);
-        layout.addView(buttonInfoText);
+        buttonInfoText.setTextColor(TEXT_PRIMARY);
+        buttonInfoText.setPadding(0, 2, 0, 4);
+        triggerCard.addView(buttonInfoText);
 
-        setButtonBtn = new Button(this);
-        setButtonBtn.setText("Set Trigger Button");
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        setButtonBtn = makeSmallButton("Set Button");
         setButtonBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 waitingForKey = true;
-                setButtonBtn.setText("Press any button...");
-                buttonInfoText.setText("Press the hardware button you want to use for recording.");
+                setButtonBtn.setText("Press key...");
+                buttonInfoText.setText("Press the hardware button\nyou want to use.");
+                buttonInfoText.setTextColor(HIGHLIGHT);
             }
         });
-        layout.addView(setButtonBtn);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        lp1.setMargins(0, 0, 4, 0);
+        setButtonBtn.setLayoutParams(lp1);
+        btnRow.addView(setButtonBtn);
 
-        Button resetBtn = new Button(this);
-        resetBtn.setText("Reset to Default (PTT)");
+        Button resetBtn = makeSmallButton("Reset (PTT)");
         resetBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -96,14 +147,29 @@ public class MainActivity extends Activity {
                 updateButtonInfo();
             }
         });
-        layout.addView(resetBtn);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        lp2.setMargins(4, 0, 0, 0);
+        resetBtn.setLayoutParams(lp2);
+        btnRow.addView(resetBtn);
 
-        TextView spacer2 = new TextView(this);
-        spacer2.setText("\n");
-        layout.addView(spacer2);
+        triggerCard.addView(btnRow);
+        layout.addView(triggerCard);
 
-        Button permBtn = new Button(this);
-        permBtn.setText("Grant Permissions");
+        // --- Setup card ---
+        LinearLayout setupCard = makeCard();
+
+        TextView setupLabel = new TextView(this);
+        setupLabel.setText("Setup");
+        setupLabel.setTextSize(13);
+        setupLabel.setTextColor(HIGHLIGHT);
+        setupLabel.setTypeface(null, Typeface.BOLD);
+        setupLabel.setPadding(0, 0, 0, 4);
+        setupCard.addView(setupLabel);
+
+        LinearLayout setupRow = new LinearLayout(this);
+        setupRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button permBtn = makeSmallButton("Permissions");
         permBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -116,10 +182,12 @@ public class MainActivity extends Activity {
                 }, PERM_REQUEST);
             }
         });
-        layout.addView(permBtn);
+        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        lp3.setMargins(0, 0, 4, 0);
+        permBtn.setLayoutParams(lp3);
+        setupRow.addView(permBtn);
 
-        Button accessBtn = new Button(this);
-        accessBtn.setText("Open Accessibility Settings");
+        Button accessBtn = makeSmallButton("Accessibility");
         accessBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -127,33 +195,100 @@ public class MainActivity extends Activity {
                 startActivity(intent);
             }
         });
-        layout.addView(accessBtn);
+        LinearLayout.LayoutParams lp4 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        lp4.setMargins(4, 0, 0, 0);
+        accessBtn.setLayoutParams(lp4);
+        setupRow.addView(accessBtn);
 
-        TextView spacer3 = new TextView(this);
-        spacer3.setText("\n");
-        layout.addView(spacer3);
+        setupCard.addView(setupRow);
+        layout.addView(setupCard);
+
+        // --- Update card ---
+        LinearLayout updateCard = makeCard();
 
         updateText = new TextView(this);
         updateText.setTextSize(14);
-        updateText.setText("Checking for updates...");
-        layout.addView(updateText);
+        updateText.setTextColor(TEXT_PRIMARY);
+        updateText.setText("Checking...");
+        updateCard.addView(updateText);
 
-        updateBtn = new Button(this);
-        updateBtn.setText("Check for Updates");
+        updateBtn = makeSmallButton("Check for Updates");
         updateBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 checkForUpdates();
             }
         });
-        layout.addView(updateBtn);
+        updateCard.addView(updateBtn);
 
-        setContentView(layout);
+        layout.addView(updateCard);
+
+        scrollView.addView(layout);
+        setContentView(scrollView);
         updateStatus();
         updateButtonInfo();
         checkForUpdates();
 
         registerReceiver(onDownloadComplete, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+    }
+
+    private LinearLayout makeCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(10, 6, 10, 6);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(BG_CARD);
+        bg.setCornerRadius(8);
+        card.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 4, 0, 4);
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private Button makeSmallButton(String text) {
+        Button btn = new Button(this);
+        btn.setText(text);
+        btn.setTextSize(13);
+        btn.setTextColor(TEXT_PRIMARY);
+        btn.setAllCaps(false);
+
+        final GradientDrawable normalBg = new GradientDrawable();
+        normalBg.setColor(ACCENT);
+        normalBg.setCornerRadius(6);
+
+        final GradientDrawable focusBg = new GradientDrawable();
+        focusBg.setColor(HIGHLIGHT);
+        focusBg.setCornerRadius(6);
+        focusBg.setStroke(3, 0xFFFFFFFF);
+
+        btn.setBackground(normalBg);
+        btn.setPadding(8, 6, 8, 6);
+        btn.setMinimumHeight(0);
+        btn.setMinHeight(0);
+        btn.setFocusable(true);
+        btn.setFocusableInTouchMode(false);
+
+        btn.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (hasFocus) {
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(HIGHLIGHT);
+                    bg.setCornerRadius(6);
+                    bg.setStroke(3, 0xFFFFFFFF);
+                    v.setBackground(bg);
+                } else {
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setColor(ACCENT);
+                    bg.setCornerRadius(6);
+                    v.setBackground(bg);
+                }
+            }
+        });
+
+        return btn;
     }
 
     @Override
@@ -173,7 +308,7 @@ public class MainActivity extends Activity {
     };
 
     private void checkForUpdates() {
-        updateText.setText("Checking for updates...");
+        updateText.setText("Checking...");
         updateBtn.setEnabled(false);
 
         new Thread(new Runnable() {
@@ -216,10 +351,11 @@ public class MainActivity extends Activity {
                             updateBtn.setEnabled(true);
                             String remoteVer = tagName.startsWith("v") ? tagName.substring(1) : tagName;
                             if (remoteVer.equals(currentVersion)) {
-                                updateText.setText("You're up to date! (v" + currentVersion + ")");
+                                updateText.setText("Up to date!");
+                                updateText.setTextColor(GREEN);
                             } else if (downloadUrl != null) {
-                                updateText.setText("Update available: " + tagName
-                                        + " (current: v" + currentVersion + ")");
+                                updateText.setText("Update available: " + tagName);
+                                updateText.setTextColor(HIGHLIGHT);
                                 updateBtn.setText("Download & Install");
                                 updateBtn.setOnClickListener(new View.OnClickListener() {
                                     @Override
@@ -228,7 +364,8 @@ public class MainActivity extends Activity {
                                     }
                                 });
                             } else {
-                                updateText.setText("Update " + tagName + " found but no APK attached.");
+                                updateText.setText("Update " + tagName + " found but no APK.");
+                                updateText.setTextColor(RED);
                             }
                         }
                     });
@@ -237,7 +374,8 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             updateBtn.setEnabled(true);
-                            updateText.setText("Update check failed: " + e.getMessage());
+                            updateText.setText("Update check failed");
+                            updateText.setTextColor(TEXT_DIM);
                         }
                     });
                 }
@@ -250,22 +388,21 @@ public class MainActivity extends Activity {
             File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
             String fileName = "message-plus-voicenotes-" + tagName + ".apk";
 
-            // Remove old download if exists
             File oldFile = new File(dir, fileName);
             if (oldFile.exists()) oldFile.delete();
 
             DownloadManager dm = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(apkUrl));
-            request.setTitle("Message Plus Voicenotes " + tagName);
+            request.setTitle("Msg+ Voicenotes " + tagName);
             request.setDescription("Downloading update...");
             request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
 
             downloadId = dm.enqueue(request);
             updateText.setText("Downloading " + tagName + "...");
+            updateText.setTextColor(TEXT_PRIMARY);
             updateBtn.setEnabled(false);
 
-            // Store filename for install
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                     .putString("update_file", new File(dir, fileName).getAbsolutePath())
                     .apply();
@@ -304,7 +441,7 @@ public class MainActivity extends Activity {
                     .putInt(KEY_SCANCODE, event.getScanCode())
                     .apply();
             waitingForKey = false;
-            setButtonBtn.setText("Set Trigger Button");
+            setButtonBtn.setText("Set Button");
             updateButtonInfo();
             return true;
         }
@@ -323,18 +460,14 @@ public class MainActivity extends Activity {
         int keycode = prefs.getInt(KEY_KEYCODE, DEFAULT_KEYCODE);
         int scancode = prefs.getInt(KEY_SCANCODE, DEFAULT_SCANCODE);
         String name = KeyEvent.keyCodeToString(keycode);
-        buttonInfoText.setText("Trigger button: " + name + "\n(keycode=" + keycode + ", scancode=" + scancode + ")");
+        // Make it more readable
+        if (name.startsWith("KEYCODE_")) name = name.substring(8);
+        name = name.replace('_', ' ');
+        buttonInfoText.setText(name + " (key " + keycode + ")");
+        buttonInfoText.setTextColor(TEXT_PRIMARY);
     }
 
     private void updateStatus() {
-        StringBuilder sb = new StringBuilder();
-        try {
-            String ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            sb.append("Message Plus Voicenotes v").append(ver).append("\n\n");
-        } catch (Exception e) {
-            sb.append("Message Plus Voicenotes\n\n");
-        }
-
         boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
         boolean sms = checkSelfPermission(Manifest.permission.READ_SMS)
@@ -343,20 +476,23 @@ public class MainActivity extends Activity {
                 == PackageManager.PERMISSION_GRANTED;
         boolean storage = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 == PackageManager.PERMISSION_GRANTED;
-
-        sb.append("Microphone: ").append(mic ? "OK" : "NEEDED").append("\n");
-        sb.append("Read SMS: ").append(sms ? "OK" : "NEEDED").append("\n");
-        sb.append("Contacts: ").append(contacts ? "OK" : "NEEDED").append("\n");
-        sb.append("Storage: ").append(storage ? "OK" : "NEEDED").append("\n");
-
         boolean accessible = isAccessibilityEnabled();
-        sb.append("Accessibility: ").append(accessible ? "OK" : "NEEDED").append("\n");
 
-        sb.append("\n");
-        if (mic && sms && contacts && storage && accessible) {
-            sb.append("All set! Open a chat in Message+ and hold the trigger button to record.");
+        boolean allGood = mic && sms && contacts && storage && accessible;
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(mic ? "Mic OK" : "Mic NEEDED");
+        sb.append("  |  ").append(sms ? "SMS OK" : "SMS NEEDED");
+        sb.append("  |  ").append(contacts ? "Contacts OK" : "Contacts NEEDED");
+        sb.append("\nStorage: ").append(storage ? "OK" : "NEEDED");
+        sb.append("  |  Accessibility: ").append(accessible ? "OK" : "NEEDED");
+
+        if (allGood) {
+            sb.append("\n\nReady! Hold trigger button in a Message+ chat to record.");
+            statusText.setTextColor(GREEN);
         } else {
-            sb.append("Grant all permissions and enable Accessibility to use.");
+            sb.append("\n\nSetup needed - grant permissions below.");
+            statusText.setTextColor(RED);
         }
 
         statusText.setText(sb.toString());

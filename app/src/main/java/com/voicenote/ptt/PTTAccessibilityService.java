@@ -2,6 +2,8 @@ package com.voicenote.ptt;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -45,6 +47,7 @@ public class PTTAccessibilityService extends AccessibilityService {
     private MediaRecorder recorder = null;
     private String currentRecordingPath = null;
     private Handler handler = new Handler();
+    private String pendingGroupAttachment = null;
 
     @Override
     public void onServiceConnected() {
@@ -63,14 +66,110 @@ public class PTTAccessibilityService extends AccessibilityService {
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             CharSequence className = event.getClassName();
             CharSequence pkg = event.getPackageName();
-            if (MSG_PLUS_PKG.equals(pkg != null ? pkg.toString() : "")) {
+            String pkgStr = pkg != null ? pkg.toString() : "";
+            if (MSG_PLUS_PKG.equals(pkgStr)) {
                 isInComposeScreen = COMPOSE_ACTIVITY.equals(
                         className != null ? className.toString() : "");
                 Log.d(TAG, "Window changed: compose=" + isInComposeScreen);
-            } else {
+            } else if (pendingGroupAttachment == null) {
                 isInComposeScreen = false;
             }
         }
+
+        if (pendingGroupAttachment != null) {
+            handlePendingAttachment();
+        }
+    }
+
+    private void handlePendingAttachment() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return;
+
+        // Look for menu items to auto-click through
+        AccessibilityNodeInfo target = findNodeByText(root, "Add Attachments");
+        if (target != null) {
+            Log.d(TAG, "Auto-clicking: Add Attachments");
+            clickNode(target);
+            root.recycle();
+            return;
+        }
+
+        target = findNodeByText(root, "Audio");
+        if (target != null) {
+            // Make sure this is in a menu, not in message content
+            AccessibilityNodeInfo parent = target.getParent();
+            if (parent != null) {
+                String parentClass = parent.getClassName() != null ? parent.getClassName().toString() : "";
+                if (parentClass.contains("RelativeLayout") || parentClass.contains("LinearLayout")) {
+                    Log.d(TAG, "Auto-clicking: Audio");
+                    clickNode(target);
+                    parent.recycle();
+                    root.recycle();
+                    return;
+                }
+                parent.recycle();
+            }
+            target.recycle();
+        }
+
+        // Look for our picker app in the "Open with" dialog
+        java.util.List<AccessibilityNodeInfo> allNodes =
+                root.findAccessibilityNodeInfosByText("Voicenotes");
+        if (allNodes != null) {
+            for (AccessibilityNodeInfo node : allNodes) {
+                CharSequence nodeText = node.getText();
+                if (nodeText != null && nodeText.toString().contains("Voicenotes")) {
+                    Log.d(TAG, "Auto-clicking: our audio picker (" + nodeText + ")");
+                    clickNode(node);
+                    pendingGroupAttachment = null;
+                    root.recycle();
+                    return;
+                }
+                node.recycle();
+            }
+        }
+
+        root.recycle();
+    }
+
+    private AccessibilityNodeInfo findNodeByText(AccessibilityNodeInfo root, String text) {
+        if (root == null) return null;
+        java.util.List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByText(text);
+        if (nodes != null) {
+            for (AccessibilityNodeInfo node : nodes) {
+                CharSequence nodeText = node.getText();
+                if (nodeText != null && nodeText.toString().equals(text)) {
+                    return node;
+                }
+                node.recycle();
+            }
+        }
+        return null;
+    }
+
+    private void clickNode(AccessibilityNodeInfo node) {
+        AccessibilityNodeInfo clickable = node;
+        while (clickable != null && !clickable.isClickable()) {
+            AccessibilityNodeInfo parent = clickable.getParent();
+            if (clickable != node) clickable.recycle();
+            clickable = parent;
+        }
+        if (clickable != null) {
+            clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            if (clickable != node) clickable.recycle();
+        }
+        node.recycle();
+    }
+
+    private void promptForOptionsKey() {
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(PTTAccessibilityService.this,
+                        "Press Options to attach voice note",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     @Override
@@ -81,11 +180,19 @@ public class PTTAccessibilityService extends AccessibilityService {
         loadTriggerKey();
 
         if (keyCode != triggerKeycode && event.getScanCode() != triggerScancode) {
+            // Let the right soft key (Options) pass through — when pendingGroupAttachment
+            // is set, the menu opens and handlePendingAttachment() auto-clicks through
             return false;
         }
 
         if (!isInComposeScreen) {
             return false; // Not in a Message+ chat, let it pass
+        }
+
+        // If there's a pending group attachment, next PTT press clears it and starts fresh
+        if (pendingGroupAttachment != null && event.getAction() == KeyEvent.ACTION_DOWN && !isRecording) {
+            Log.d(TAG, "PTT pressed while pending — clearing pending attachment, starting new recording");
+            pendingGroupAttachment = null;
         }
 
         if (event.getAction() == KeyEvent.ACTION_DOWN && !isRecording) {
@@ -173,23 +280,64 @@ public class PTTAccessibilityService extends AccessibilityService {
         Log.i(TAG, "Recording stopped (" + duration + "ms), attaching...");
 
         String screenText = readScreenName();
-        boolean isGroup = screenText != null && screenText.contains(" + ");
+        boolean isGroup = screenText != null &&
+                (screenText.contains(" + ") || screenText.contains(", "));
 
-        // Tap name to open recipient panel and read the actual number(s)
-        String address = readNumbersFromRecipientPanel(isGroup);
+        // Figure out expected member count from screen text
+        int expectedMembers = 0;
+        if (isGroup && screenText != null) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\+\\s*(\\d+)").matcher(screenText);
+            if (m.find()) {
+                // "Name1, Name2, Name3 + 15" = 3 visible + 15 more
+                String beforePlus = screenText.split("\\+")[0];
+                int visibleNames = beforePlus.split(",").length;
+                expectedMembers = visibleNames + Integer.parseInt(m.group(1));
+            } else {
+                // "Name1, Name2" = count commas + 1
+                expectedMembers = screenText.split(",").length;
+            }
+        }
 
-        if (address == null) {
-            // Fallback: try database approach
-            if (isGroup) {
-                String firstPart = screenText.split(" \\+ ")[0].trim();
+        String address;
+        if (isGroup) {
+            address = readAllNumbersFromPanel();
+
+            // Check if we got all members
+            int foundCount = 0;
+            if (address != null) {
+                foundCount = address.split(";").length;
+            }
+
+            if (address != null && expectedMembers > 0 && foundCount < expectedMembers) {
+                Log.w(TAG, "Group has " + expectedMembers + " members but only found " + foundCount + " — using menu attach");
+                pendingGroupAttachment = currentRecordingPath;
+                android.content.SharedPreferences prefs = getSharedPreferences("ptt_prefs", MODE_PRIVATE);
+                prefs.edit().putString("pending_attachment", currentRecordingPath).apply();
+                promptForOptionsKey();
+                return;
+            }
+
+            if (address == null) {
+                String firstNumber = readFirstNumberFromPanel();
+                if (firstNumber != null) {
+                    address = findGroupAddresses(firstNumber);
+                }
+            }
+            if (address == null && screenText != null) {
+                String firstPart = screenText.contains(" + ") ?
+                        screenText.split(" \\+ ")[0].trim() :
+                        screenText.split(",")[0].trim();
                 String number = firstPart.replaceAll("[^0-9+]", "");
                 if (number.length() >= 7) {
                     address = findGroupAddresses(number);
                 } else {
                     String looked = lookupPhoneNumber(firstPart);
-                    if (looked != null) address = findGroupAddresses(looked);
+                    address = looked != null ? findGroupAddresses(looked) : null;
                 }
-            } else if (screenText != null) {
+            }
+        } else {
+            address = readFirstNumberFromPanel();
+            if (address == null && screenText != null) {
                 String cleaned = screenText.replaceAll("[^0-9+]", "");
                 if (cleaned.length() >= 7) {
                     address = cleaned;
@@ -245,6 +393,82 @@ public class PTTAccessibilityService extends AccessibilityService {
         return null;
     }
 
+    private String readAllNumbersFromPanel() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return null;
+            AccessibilityNodeInfo nameNode = findNodeById(root, "com.verizon.messaging.vzmsgs:id/txtName");
+            if (nameNode == null) { root.recycle(); return null; }
+
+            AccessibilityNodeInfo parent = nameNode.getParent();
+            nameNode.recycle();
+            if (parent != null) {
+                parent.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                parent.recycle();
+            }
+            root.recycle();
+
+            try { Thread.sleep(700); } catch (InterruptedException e) {}
+
+            java.util.LinkedHashSet<String> allNumbers = new java.util.LinkedHashSet<>();
+
+            for (int attempt = 0; attempt < 15; attempt++) {
+                root = getRootInActiveWindow();
+                if (root == null) break;
+
+                java.util.List<AccessibilityNodeInfo> phoneNodes =
+                        root.findAccessibilityNodeInfosByViewId("com.verizon.messaging.vzmsgs:id/phoneNumber");
+
+                int beforeCount = allNumbers.size();
+                if (phoneNodes != null) {
+                    for (AccessibilityNodeInfo phoneNode : phoneNodes) {
+                        CharSequence text = phoneNode.getText();
+                        phoneNode.recycle();
+                        if (text != null) {
+                            String raw = text.toString();
+                            int colonIdx = raw.indexOf(':');
+                            if (colonIdx >= 0) raw = raw.substring(colonIdx + 1);
+                            String num = raw.replaceAll("[^0-9+]", "");
+                            if (num.length() >= 7) allNumbers.add(num);
+                        }
+                    }
+                }
+                root.recycle();
+
+                if (attempt > 0 && allNumbers.size() == beforeCount) break;
+
+                // Swipe up to scroll down using dispatchGesture (API 24+)
+                Path swipePath = new Path();
+                swipePath.moveTo(120, 220);
+                swipePath.lineTo(120, 80);
+                GestureDescription.Builder builder = new GestureDescription.Builder();
+                builder.addStroke(new GestureDescription.StrokeDescription(swipePath, 0, 300));
+                dispatchGesture(builder.build(), null, null);
+
+                try { Thread.sleep(500); } catch (InterruptedException e) {}
+            }
+
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            try { Thread.sleep(300); } catch (InterruptedException e) {}
+
+            if (allNumbers.isEmpty()) return null;
+
+            StringBuilder sb = new StringBuilder();
+            for (String num : allNumbers) {
+                if (sb.length() > 0) sb.append(";");
+                sb.append(num);
+            }
+            String result = sb.toString();
+            Log.d(TAG, "All numbers from panel (" + allNumbers.size() + " members): " + result);
+            return result;
+        } catch (Exception e) {
+            Log.e(TAG, "Error reading all numbers from panel", e);
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            try { Thread.sleep(300); } catch (InterruptedException e2) {}
+            return null;
+        }
+    }
+
     private String getAddressFromScreen(String screenText) {
         if (screenText == null) return null;
         String cleaned = screenText.replaceAll("[^0-9+]", "");
@@ -252,9 +476,8 @@ public class PTTAccessibilityService extends AccessibilityService {
         return lookupPhoneNumber(screenText);
     }
 
-    private String readNumbersFromRecipientPanel(boolean isGroup) {
+    private String readFirstNumberFromPanel() {
         try {
-            // Tap on txtName to open recipient panel
             AccessibilityNodeInfo root = getRootInActiveWindow();
             if (root == null) return null;
             AccessibilityNodeInfo nameNode = findNodeById(root, "com.verizon.messaging.vzmsgs:id/txtName");
@@ -270,38 +493,32 @@ public class PTTAccessibilityService extends AccessibilityService {
 
             try { Thread.sleep(500); } catch (InterruptedException e) {}
 
-            // Read all phoneNumber nodes from the panel
             root = getRootInActiveWindow();
             if (root == null) return null;
             java.util.List<AccessibilityNodeInfo> phoneNodes =
                     root.findAccessibilityNodeInfosByViewId("com.verizon.messaging.vzmsgs:id/phoneNumber");
 
-            StringBuilder sb = new StringBuilder();
+            String firstNumber = null;
             if (phoneNodes != null) {
                 for (AccessibilityNodeInfo phoneNode : phoneNodes) {
                     CharSequence text = phoneNode.getText();
                     phoneNode.recycle();
-                    if (text != null) {
+                    if (text != null && firstNumber == null) {
                         String raw = text.toString();
                         int colonIdx = raw.indexOf(':');
                         if (colonIdx >= 0) raw = raw.substring(colonIdx + 1);
                         String num = raw.replaceAll("[^0-9+]", "");
-                        if (num.length() >= 7) {
-                            if (sb.length() > 0) sb.append(";");
-                            sb.append(num);
-                        }
+                        if (num.length() >= 7) firstNumber = num;
                     }
                 }
             }
             root.recycle();
 
-            // Close the panel
             performGlobalAction(GLOBAL_ACTION_BACK);
             try { Thread.sleep(300); } catch (InterruptedException e) {}
 
-            String result = sb.length() > 0 ? sb.toString() : null;
-            Log.d(TAG, "Numbers from recipient panel: " + result);
-            return result;
+            Log.d(TAG, "First number from recipient panel: " + firstNumber);
+            return firstNumber;
         } catch (Exception e) {
             Log.e(TAG, "Error reading recipient panel", e);
             performGlobalAction(GLOBAL_ACTION_BACK);
@@ -442,6 +659,20 @@ public class PTTAccessibilityService extends AccessibilityService {
             Log.e(TAG, "Error querying date for " + address, e);
         }
         return -1;
+    }
+
+    private AccessibilityNodeInfo findScrollableNode(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        if (node.isScrollable()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                AccessibilityNodeInfo result = findScrollableNode(child);
+                if (result != null) return result;
+                child.recycle();
+            }
+        }
+        return null;
     }
 
     private AccessibilityNodeInfo findNodeById(AccessibilityNodeInfo root, String viewId) {
