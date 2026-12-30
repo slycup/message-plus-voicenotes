@@ -1,0 +1,6 @@
+build/
+*.apk
+*.keystore
+*.png
+*.idsig
+.claude/

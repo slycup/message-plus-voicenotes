@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PTT Voice Note</string>
+    <string name="accessibility_description">Listens for the PTT (mic) button while Message+ is open and records a voice note to attach to the current chat.</string>
+</resources>

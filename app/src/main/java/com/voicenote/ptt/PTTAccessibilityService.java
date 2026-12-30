@@ -1,0 +1,524 @@
+package com.voicenote.ptt;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.database.Cursor;
+import android.media.MediaRecorder;
+import android.net.Uri;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.StrictMode;
+import android.os.SystemClock;
+import android.provider.ContactsContract;
+import android.provider.Telephony;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Toast;
+
+import android.content.SharedPreferences;
+
+import java.io.File;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+
+public class PTTAccessibilityService extends AccessibilityService {
+
+    private static final String TAG = "PTTVoiceNote";
+    private static final String MSG_PLUS_PKG = "com.verizon.messaging.vzmsgs";
+    private static final String COMPOSE_ACTIVITY = "com.verizon.mms.ui.ComposeMessageActivity";
+
+    private int triggerKeycode = 287;
+    private int triggerScancode = 231;
+
+    // Minimum recording duration in ms to avoid accidental taps
+    private static final long MIN_RECORD_MS = 500;
+
+    private boolean isInComposeScreen = false;
+    private boolean isRecording = false;
+    private long recordStartTime = 0;
+    private MediaRecorder recorder = null;
+    private String currentRecordingPath = null;
+    private Handler handler = new Handler();
+
+    @Override
+    public void onServiceConnected() {
+        Log.i(TAG, "Accessibility service connected");
+        AccessibilityServiceInfo info = getServiceInfo();
+        if (info != null) {
+            info.flags |= AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
+            setServiceInfo(info);
+        }
+        StrictMode.setVmPolicy(new StrictMode.VmPolicy.Builder().build());
+        loadTriggerKey();
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            CharSequence className = event.getClassName();
+            CharSequence pkg = event.getPackageName();
+            if (MSG_PLUS_PKG.equals(pkg != null ? pkg.toString() : "")) {
+                isInComposeScreen = COMPOSE_ACTIVITY.equals(
+                        className != null ? className.toString() : "");
+                Log.d(TAG, "Window changed: compose=" + isInComposeScreen);
+            } else {
+                isInComposeScreen = false;
+            }
+        }
+    }
+
+    @Override
+    protected boolean onKeyEvent(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+
+        // Reload trigger key in case user changed it
+        loadTriggerKey();
+
+        if (keyCode != triggerKeycode && event.getScanCode() != triggerScancode) {
+            return false;
+        }
+
+        if (!isInComposeScreen) {
+            return false; // Not in a Message+ chat, let it pass
+        }
+
+        if (event.getAction() == KeyEvent.ACTION_DOWN && !isRecording) {
+            startRecording();
+            return true; // Consume the event
+        } else if (event.getAction() == KeyEvent.ACTION_UP && isRecording) {
+            stopRecordingAndAttach();
+            return true; // Consume the event
+        }
+
+        return true; // Consume repeat events while recording
+    }
+
+    private void loadTriggerKey() {
+        SharedPreferences prefs = getSharedPreferences("ptt_prefs", MODE_PRIVATE);
+        triggerKeycode = prefs.getInt("trigger_keycode", 287);
+        triggerScancode = prefs.getInt("trigger_scancode", 231);
+    }
+
+    private void startRecording() {
+        // Prepare output file
+        File dir = new File(Environment.getExternalStorageDirectory(), "VoiceNotes");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        currentRecordingPath = new File(dir, "VN_" + timestamp + ".amr").getAbsolutePath();
+
+        try {
+            recorder = new MediaRecorder();
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.AMR_NB);
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB);
+            recorder.setOutputFile(currentRecordingPath);
+            recorder.prepare();
+            recorder.start();
+
+            isRecording = true;
+            recordStartTime = SystemClock.elapsedRealtime();
+
+            // Brief vibration/toast to confirm recording started
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    Toast.makeText(PTTAccessibilityService.this,
+                            "🎙 Recording...", Toast.LENGTH_SHORT).show();
+                }
+            });
+
+            Log.i(TAG, "Recording started: " + currentRecordingPath);
+        } catch (IOException e) {
+            Log.e(TAG, "Failed to start recording", e);
+            cleanupRecorder();
+        }
+    }
+
+    private void stopRecordingAndAttach() {
+        if (!isRecording || recorder == null) return;
+
+        long duration = SystemClock.elapsedRealtime() - recordStartTime;
+        isRecording = false;
+
+        try {
+            recorder.stop();
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Error stopping recorder", e);
+        }
+        cleanupRecorder();
+
+        // If too short, discard
+        if (duration < MIN_RECORD_MS) {
+            Log.i(TAG, "Recording too short (" + duration + "ms), discarding");
+            File f = new File(currentRecordingPath);
+            f.delete();
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    Toast.makeText(PTTAccessibilityService.this,
+                            "Too short, discarded", Toast.LENGTH_SHORT).show();
+                }
+            });
+            return;
+        }
+
+        Log.i(TAG, "Recording stopped (" + duration + "ms), attaching...");
+
+        String screenText = readScreenName();
+        boolean isGroup = screenText != null && screenText.contains(" + ");
+
+        // Tap name to open recipient panel and read the actual number(s)
+        String address = readNumbersFromRecipientPanel(isGroup);
+
+        if (address == null) {
+            // Fallback: try database approach
+            if (isGroup) {
+                String firstPart = screenText.split(" \\+ ")[0].trim();
+                String number = firstPart.replaceAll("[^0-9+]", "");
+                if (number.length() >= 7) {
+                    address = findGroupAddresses(number);
+                } else {
+                    String looked = lookupPhoneNumber(firstPart);
+                    if (looked != null) address = findGroupAddresses(looked);
+                }
+            } else if (screenText != null) {
+                String cleaned = screenText.replaceAll("[^0-9+]", "");
+                if (cleaned.length() >= 7) {
+                    address = cleaned;
+                } else {
+                    address = lookupPhoneNumber(screenText);
+                }
+            }
+        }
+
+        attachToMessagePlus(address, -1);
+    }
+
+    private long getMostRecentThreadId() {
+        long threadId = -1;
+        try {
+            ContentResolver cr = getContentResolver();
+            // Query the system SMS/MMS provider for the most recently active conversation
+            Uri uri = Uri.parse("content://mms-sms/conversations?simple=true");
+            Cursor cursor = cr.query(uri, new String[]{"_id"},
+                    null, null, "date DESC");
+            if (cursor != null) {
+                if (cursor.moveToFirst()) {
+                    threadId = cursor.getLong(0);
+                }
+                cursor.close();
+            }
+            Log.d(TAG, "Most recent thread_id: " + threadId);
+        } catch (Exception e) {
+            Log.e(TAG, "Error querying thread_id", e);
+        }
+        return threadId;
+    }
+
+    private String readScreenName() {
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return null;
+            AccessibilityNodeInfo nameNode = findNodeById(root, "com.verizon.messaging.vzmsgs:id/txtName");
+            String result = null;
+            if (nameNode != null) {
+                CharSequence text = nameNode.getText();
+                nameNode.recycle();
+                if (text != null) {
+                    result = text.toString().trim();
+                    Log.d(TAG, "txtName on screen: " + result);
+                }
+            }
+            root.recycle();
+            return result;
+        } catch (Exception e) {
+            Log.e(TAG, "Error reading screen name", e);
+        }
+        return null;
+    }
+
+    private String getAddressFromScreen(String screenText) {
+        if (screenText == null) return null;
+        String cleaned = screenText.replaceAll("[^0-9+]", "");
+        if (cleaned.length() >= 7) return cleaned;
+        return lookupPhoneNumber(screenText);
+    }
+
+    private String readNumbersFromRecipientPanel(boolean isGroup) {
+        try {
+            // Tap on txtName to open recipient panel
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root == null) return null;
+            AccessibilityNodeInfo nameNode = findNodeById(root, "com.verizon.messaging.vzmsgs:id/txtName");
+            if (nameNode == null) { root.recycle(); return null; }
+
+            AccessibilityNodeInfo parent = nameNode.getParent();
+            nameNode.recycle();
+            if (parent != null) {
+                parent.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                parent.recycle();
+            }
+            root.recycle();
+
+            try { Thread.sleep(500); } catch (InterruptedException e) {}
+
+            // Read all phoneNumber nodes from the panel
+            root = getRootInActiveWindow();
+            if (root == null) return null;
+            java.util.List<AccessibilityNodeInfo> phoneNodes =
+                    root.findAccessibilityNodeInfosByViewId("com.verizon.messaging.vzmsgs:id/phoneNumber");
+
+            StringBuilder sb = new StringBuilder();
+            if (phoneNodes != null) {
+                for (AccessibilityNodeInfo phoneNode : phoneNodes) {
+                    CharSequence text = phoneNode.getText();
+                    phoneNode.recycle();
+                    if (text != null) {
+                        String raw = text.toString();
+                        int colonIdx = raw.indexOf(':');
+                        if (colonIdx >= 0) raw = raw.substring(colonIdx + 1);
+                        String num = raw.replaceAll("[^0-9+]", "");
+                        if (num.length() >= 7) {
+                            if (sb.length() > 0) sb.append(";");
+                            sb.append(num);
+                        }
+                    }
+                }
+            }
+            root.recycle();
+
+            // Close the panel
+            performGlobalAction(GLOBAL_ACTION_BACK);
+            try { Thread.sleep(300); } catch (InterruptedException e) {}
+
+            String result = sb.length() > 0 ? sb.toString() : null;
+            Log.d(TAG, "Numbers from recipient panel: " + result);
+            return result;
+        } catch (Exception e) {
+            Log.e(TAG, "Error reading recipient panel", e);
+            performGlobalAction(GLOBAL_ACTION_BACK);
+        }
+        return null;
+    }
+
+    private String findGroupAddresses(String address) {
+        try {
+            ContentResolver cr = getContentResolver();
+            String cleanTarget = address.replaceAll("[^0-9]", "");
+
+            Uri uri = Uri.parse("content://mms-sms/conversations?simple=true");
+            Cursor cursor = cr.query(uri, new String[]{"_id", "recipient_ids"},
+                    null, null, "date DESC");
+            if (cursor != null) {
+                while (cursor.moveToNext()) {
+                    long tid = cursor.getLong(0);
+                    String recipientIds = cursor.getString(1);
+                    if (recipientIds == null) continue;
+
+                    String[] ids = recipientIds.trim().split("\\s+");
+                    if (ids.length < 2) continue;
+
+                    // Resolve all addresses and check if target is among them
+                    java.util.List<String> addresses = new java.util.ArrayList<>();
+                    boolean found = false;
+                    for (String rid : ids) {
+                        String addr = lookupCanonicalAddress(Long.parseLong(rid.trim()));
+                        if (addr != null) {
+                            addresses.add(addr);
+                            String cleanAddr = addr.replaceAll("[^0-9]", "");
+                            if (cleanAddr.endsWith(cleanTarget) || cleanTarget.endsWith(cleanAddr)) {
+                                found = true;
+                            }
+                        }
+                    }
+                    if (found && addresses.size() >= 2) {
+                        cursor.close();
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < addresses.size(); i++) {
+                            if (i > 0) sb.append(";");
+                            sb.append(addresses.get(i));
+                        }
+                        String result = sb.toString();
+                        Log.d(TAG, "Group addresses for thread " + tid + ": " + result);
+                        return result;
+                    }
+                }
+                cursor.close();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Error finding group addresses", e);
+        }
+        return null;
+    }
+
+    private String lookupCanonicalAddress(long recipientId) {
+        try {
+            ContentResolver cr = getContentResolver();
+            Cursor cursor = cr.query(
+                    Uri.parse("content://mms-sms/canonical-address/" + recipientId),
+                    null, null, null, null);
+            if (cursor != null) {
+                if (cursor.moveToFirst()) {
+                    String addr = cursor.getString(0);
+                    cursor.close();
+                    return addr;
+                }
+                cursor.close();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Error looking up canonical address " + recipientId, e);
+        }
+        return null;
+    }
+
+    private String lookupPhoneNumber(String contactName) {
+        try {
+            ContentResolver cr = getContentResolver();
+            Uri uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI;
+            Cursor cursor = cr.query(uri,
+                    new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER},
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " = ?",
+                    new String[]{contactName}, null);
+            if (cursor != null) {
+                java.util.List<String> numbers = new java.util.ArrayList<>();
+                while (cursor.moveToNext()) {
+                    String num = cursor.getString(0);
+                    if (num != null) numbers.add(num);
+                }
+                cursor.close();
+                Log.d(TAG, "Contact " + contactName + " has " + numbers.size() + " numbers");
+
+                if (numbers.size() == 1) return numbers.get(0);
+                if (numbers.isEmpty()) return null;
+
+                // Multiple numbers: pick the one with the most recent conversation
+                String best = null;
+                long bestDate = -1;
+                for (String num : numbers) {
+                    String clean = num.replaceAll("[^0-9+]", "");
+                    long date = getMostRecentDateForAddress(clean);
+                    Log.d(TAG, "  " + num + " -> last msg date " + date);
+                    if (date > bestDate) {
+                        bestDate = date;
+                        best = num;
+                    }
+                }
+                if (best != null) {
+                    Log.d(TAG, "Best match for " + contactName + ": " + best);
+                    return best;
+                }
+                return numbers.get(0);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Error looking up contact", e);
+        }
+        return null;
+    }
+
+    private long getMostRecentDateForAddress(String address) {
+        try {
+            ContentResolver cr = getContentResolver();
+            Cursor cursor = cr.query(Uri.parse("content://sms"),
+                    new String[]{"date"},
+                    "address LIKE ?", new String[]{"%" + address.replaceAll("[^0-9]", "")},
+                    "date DESC LIMIT 1");
+            if (cursor != null) {
+                if (cursor.moveToFirst()) {
+                    long date = cursor.getLong(0);
+                    cursor.close();
+                    return date;
+                }
+                cursor.close();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Error querying date for " + address, e);
+        }
+        return -1;
+    }
+
+    private AccessibilityNodeInfo findNodeById(AccessibilityNodeInfo root, String viewId) {
+        if (root == null) return null;
+        java.util.List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(viewId);
+        if (nodes != null && !nodes.isEmpty()) {
+            return nodes.get(0);
+        }
+        return null;
+    }
+
+    private void attachToMessagePlus(String address, long threadId) {
+        try {
+            File audioFile = new File(currentRecordingPath);
+            Uri audioUri = Uri.fromFile(audioFile);
+
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("audio/amr");
+            intent.putExtra(Intent.EXTRA_STREAM, audioUri);
+            intent.setClassName(MSG_PLUS_PKG, COMPOSE_ACTIVITY);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+
+            if (threadId > 0) {
+                intent.putExtra("thread_id", threadId);
+            } else if (address != null) {
+                intent.putExtra("address", address);
+            }
+
+            startActivity(intent);
+
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    Toast.makeText(PTTAccessibilityService.this,
+                            "Voice note attached", Toast.LENGTH_SHORT).show();
+                }
+            });
+
+            Log.i(TAG, "Attachment intent sent (addr=" + address + ", thread=" + threadId + ")");
+        } catch (Exception e) {
+            Log.e(TAG, "Error sending attachment intent", e);
+            handler.post(new Runnable() {
+                @Override
+                public void run() {
+                    Toast.makeText(PTTAccessibilityService.this,
+                            "Error attaching voice note", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+    }
+
+    private void cleanupRecorder() {
+        if (recorder != null) {
+            try {
+                recorder.release();
+            } catch (Exception e) {
+                // ignore
+            }
+            recorder = null;
+        }
+    }
+
+    @Override
+    public void onInterrupt() {
+        Log.w(TAG, "Accessibility service interrupted");
+        if (isRecording) {
+            cleanupRecorder();
+            isRecording = false;
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        if (isRecording) {
+            cleanupRecorder();
+            isRecording = false;
+        }
+    }
+}
