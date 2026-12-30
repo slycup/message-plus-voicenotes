@@ -45,8 +45,17 @@ public class MainActivity extends Activity {
     public static final String PREFS_NAME = "ptt_prefs";
     public static final String KEY_KEYCODE = "trigger_keycode";
     public static final String KEY_SCANCODE = "trigger_scancode";
+    public static final String KEY_ATTACH_METHOD = "attach_method";
     public static final int DEFAULT_KEYCODE = 287;
     public static final int DEFAULT_SCANCODE = 231;
+
+    private static final String[] ATTACH_METHODS = {"auto", "menu", "quick"};
+    private static final String[] ATTACH_LABELS = {
+            "Auto — reads group members, menu fallback for large groups",
+            "Menu — always uses Options menu (most reliable)",
+            "Quick — name lookup only, skips panel (fastest)"
+    };
+    private static final String[] ATTACH_SHORT = {"Auto", "Menu Always", "Quick"};
 
     private static final int BG_DARK = 0xFF2D2D3A;
     private static final int BG_CARD = 0xFF3A3A4A;
@@ -59,6 +68,7 @@ public class MainActivity extends Activity {
 
     private TextView statusText;
     private TextView buttonInfoText;
+    private TextView methodInfoText;
     private TextView updateText;
     private Button setButtonBtn;
     private Button updateBtn;
@@ -155,6 +165,40 @@ public class MainActivity extends Activity {
         triggerCard.addView(btnRow);
         layout.addView(triggerCard);
 
+        // --- Attach Method card ---
+        LinearLayout methodCard = makeCard();
+
+        TextView methodLabel = new TextView(this);
+        methodLabel.setText("Attach Method");
+        methodLabel.setTextSize(13);
+        methodLabel.setTextColor(HIGHLIGHT);
+        methodLabel.setTypeface(null, Typeface.BOLD);
+        methodCard.addView(methodLabel);
+
+        methodInfoText = new TextView(this);
+        methodInfoText.setTextSize(12);
+        methodInfoText.setTextColor(TEXT_DIM);
+        methodInfoText.setPadding(0, 2, 0, 4);
+        methodCard.addView(methodInfoText);
+
+        Button methodBtn = makeSmallButton("Change Method");
+        methodBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                String current = prefs.getString(KEY_ATTACH_METHOD, "auto");
+                int idx = 0;
+                for (int i = 0; i < ATTACH_METHODS.length; i++) {
+                    if (ATTACH_METHODS[i].equals(current)) { idx = i; break; }
+                }
+                idx = (idx + 1) % ATTACH_METHODS.length;
+                prefs.edit().putString(KEY_ATTACH_METHOD, ATTACH_METHODS[idx]).apply();
+                updateMethodInfo();
+            }
+        });
+        methodCard.addView(methodBtn);
+        layout.addView(methodCard);
+
         // --- Setup card ---
         LinearLayout setupCard = makeCard();
 
@@ -227,6 +271,7 @@ public class MainActivity extends Activity {
         setContentView(scrollView);
         updateStatus();
         updateButtonInfo();
+        updateMethodInfo();
         checkForUpdates();
 
         registerReceiver(onDownloadComplete, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
@@ -453,6 +498,17 @@ public class MainActivity extends Activity {
         super.onResume();
         updateStatus();
         updateButtonInfo();
+        updateMethodInfo();
+    }
+
+    private void updateMethodInfo() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String current = prefs.getString(KEY_ATTACH_METHOD, "auto");
+        int idx = 0;
+        for (int i = 0; i < ATTACH_METHODS.length; i++) {
+            if (ATTACH_METHODS[i].equals(current)) { idx = i; break; }
+        }
+        methodInfoText.setText(ATTACH_SHORT[idx] + ": " + ATTACH_LABELS[idx]);
     }
 
     private void updateButtonInfo() {

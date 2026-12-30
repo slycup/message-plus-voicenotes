@@ -279,21 +279,60 @@ public class PTTAccessibilityService extends AccessibilityService {
 
         Log.i(TAG, "Recording stopped (" + duration + "ms), attaching...");
 
+        SharedPreferences prefs = getSharedPreferences("ptt_prefs", MODE_PRIVATE);
+        String method = prefs.getString("attach_method", "auto");
+        Log.d(TAG, "Attach method: " + method);
+
         String screenText = readScreenName();
         boolean isGroup = screenText != null &&
                 (screenText.contains(" + ") || screenText.contains(", "));
+
+        // "menu" mode: always use Options menu automation
+        if ("menu".equals(method)) {
+            Log.d(TAG, "Menu mode — using menu attach for all chats");
+            pendingGroupAttachment = currentRecordingPath;
+            prefs.edit().putString("pending_attachment", currentRecordingPath).apply();
+            promptForOptionsKey();
+            return;
+        }
+
+        // "quick" mode: skip panel reading, just use name → phone lookup
+        if ("quick".equals(method)) {
+            String address = null;
+            if (isGroup && screenText != null) {
+                String firstPart = screenText.contains(" + ") ?
+                        screenText.split(" \\+ ")[0].trim() :
+                        screenText.split(",")[0].trim();
+                String number = firstPart.replaceAll("[^0-9+]", "");
+                if (number.length() >= 7) {
+                    address = findGroupAddresses(number);
+                } else {
+                    String looked = lookupPhoneNumber(firstPart);
+                    address = looked != null ? findGroupAddresses(looked) : null;
+                }
+            } else if (screenText != null) {
+                String cleaned = screenText.replaceAll("[^0-9+]", "");
+                if (cleaned.length() >= 7) {
+                    address = cleaned;
+                } else {
+                    address = lookupPhoneNumber(screenText);
+                }
+            }
+            attachToMessagePlus(address, -1);
+            return;
+        }
+
+        // "auto" mode (default): smart detection with panel reading
 
         // Figure out expected member count from screen text
         int expectedMembers = 0;
         if (isGroup && screenText != null) {
             java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\+\\s*(\\d+)").matcher(screenText);
             if (m.find()) {
-                // "Name1, Name2, Name3 + 15" = 3 visible + 15 more
                 String beforePlus = screenText.split("\\+")[0];
                 int visibleNames = beforePlus.split(",").length;
                 expectedMembers = visibleNames + Integer.parseInt(m.group(1));
             } else {
-                // "Name1, Name2" = count commas + 1
                 expectedMembers = screenText.split(",").length;
             }
         }
@@ -302,7 +341,6 @@ public class PTTAccessibilityService extends AccessibilityService {
         if (isGroup) {
             address = readAllNumbersFromPanel();
 
-            // Check if we got all members
             int foundCount = 0;
             if (address != null) {
                 foundCount = address.split(";").length;
@@ -311,7 +349,6 @@ public class PTTAccessibilityService extends AccessibilityService {
             if (address != null && expectedMembers > 0 && foundCount < expectedMembers) {
                 Log.w(TAG, "Group has " + expectedMembers + " members but only found " + foundCount + " — using menu attach");
                 pendingGroupAttachment = currentRecordingPath;
-                android.content.SharedPreferences prefs = getSharedPreferences("ptt_prefs", MODE_PRIVATE);
                 prefs.edit().putString("pending_attachment", currentRecordingPath).apply();
                 promptForOptionsKey();
                 return;
