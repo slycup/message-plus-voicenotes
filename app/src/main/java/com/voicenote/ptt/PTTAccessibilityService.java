@@ -162,8 +162,11 @@ public class PTTAccessibilityService extends AccessibilityService {
     }
 
     private void triggerOptionsMenu() {
-        // Tap bottom-right of the 240x320 screen to open Options menu
-        // (same as pressing the right soft key)
+        // Dismiss the keyboard first — its overlay blocks screen taps
+        performGlobalAction(GLOBAL_ACTION_BACK);
+        Log.d(TAG, "Dismissed keyboard, waiting to tap Options area");
+
+        // Wait for keyboard to close, then tap bottom-right to open Options menu
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -192,7 +195,7 @@ public class PTTAccessibilityService extends AccessibilityService {
                         }, handler);
                 Log.d(TAG, "Options menu gesture dispatched: " + dispatched);
             }
-        }, 300);
+        }, 500);
     }
 
     @Override
