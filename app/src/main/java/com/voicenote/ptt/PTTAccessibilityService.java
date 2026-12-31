@@ -162,11 +162,16 @@ public class PTTAccessibilityService extends AccessibilityService {
     }
 
     private void triggerOptionsMenu() {
-        // Dismiss the keyboard first — its overlay blocks screen taps
-        performGlobalAction(GLOBAL_ACTION_BACK);
-        Log.d(TAG, "Dismissed keyboard, waiting to tap Options area");
+        // Hide the keyboard overlay using SoftKeyboardController (API 24+)
+        // so the screen tap can reach the Options area underneath
+        try {
+            getSoftKeyboardController().setShowMode(SHOW_MODE_HIDDEN);
+            Log.d(TAG, "Soft keyboard hidden via SoftKeyboardController");
+        } catch (Exception e) {
+            Log.w(TAG, "Could not hide keyboard: " + e.getMessage());
+        }
 
-        // Wait for keyboard to close, then tap bottom-right to open Options menu
+        // Wait for keyboard to disappear, then tap bottom-right to open Options menu
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -179,10 +184,12 @@ public class PTTAccessibilityService extends AccessibilityService {
                             @Override
                             public void onCompleted(GestureDescription gestureDescription) {
                                 Log.d(TAG, "Options menu tap gesture completed");
+                                restoreKeyboard();
                             }
                             @Override
                             public void onCancelled(GestureDescription gestureDescription) {
                                 Log.w(TAG, "Options menu tap gesture cancelled — try pressing Options key");
+                                restoreKeyboard();
                                 handler.post(new Runnable() {
                                     @Override
                                     public void run() {
@@ -196,6 +203,20 @@ public class PTTAccessibilityService extends AccessibilityService {
                 Log.d(TAG, "Options menu gesture dispatched: " + dispatched);
             }
         }, 500);
+    }
+
+    private void restoreKeyboard() {
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    getSoftKeyboardController().setShowMode(SHOW_MODE_AUTO);
+                    Log.d(TAG, "Soft keyboard restored to auto mode");
+                } catch (Exception e) {
+                    Log.w(TAG, "Could not restore keyboard: " + e.getMessage());
+                }
+            }
+        }, 2000);
     }
 
     @Override
