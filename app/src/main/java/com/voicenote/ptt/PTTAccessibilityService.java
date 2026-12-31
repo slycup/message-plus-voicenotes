@@ -161,15 +161,38 @@ public class PTTAccessibilityService extends AccessibilityService {
         node.recycle();
     }
 
-    private void promptForOptionsKey() {
-        handler.post(new Runnable() {
+    private void triggerOptionsMenu() {
+        // Tap bottom-right of the 240x320 screen to open Options menu
+        // (same as pressing the right soft key)
+        handler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                Toast.makeText(PTTAccessibilityService.this,
-                        "Press Options to attach voice note",
-                        Toast.LENGTH_LONG).show();
+                Path tapPath = new Path();
+                tapPath.moveTo(200, 305);
+                GestureDescription.Builder builder = new GestureDescription.Builder();
+                builder.addStroke(new GestureDescription.StrokeDescription(tapPath, 0, 50));
+                boolean dispatched = dispatchGesture(builder.build(),
+                        new GestureResultCallback() {
+                            @Override
+                            public void onCompleted(GestureDescription gestureDescription) {
+                                Log.d(TAG, "Options menu tap gesture completed");
+                            }
+                            @Override
+                            public void onCancelled(GestureDescription gestureDescription) {
+                                Log.w(TAG, "Options menu tap gesture cancelled — try pressing Options key");
+                                handler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        Toast.makeText(PTTAccessibilityService.this,
+                                                "Press Options to attach voice note",
+                                                Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            }
+                        }, handler);
+                Log.d(TAG, "Options menu gesture dispatched: " + dispatched);
             }
-        });
+        }, 300);
     }
 
     @Override
@@ -292,7 +315,7 @@ public class PTTAccessibilityService extends AccessibilityService {
             Log.d(TAG, "Menu mode — using menu attach for all chats");
             pendingGroupAttachment = currentRecordingPath;
             prefs.edit().putString("pending_attachment", currentRecordingPath).apply();
-            promptForOptionsKey();
+            triggerOptionsMenu();
             return;
         }
 
@@ -350,7 +373,7 @@ public class PTTAccessibilityService extends AccessibilityService {
                 Log.w(TAG, "Group has " + expectedMembers + " members but only found " + foundCount + " — using menu attach");
                 pendingGroupAttachment = currentRecordingPath;
                 prefs.edit().putString("pending_attachment", currentRecordingPath).apply();
-                promptForOptionsKey();
+                triggerOptionsMenu();
                 return;
             }
 
