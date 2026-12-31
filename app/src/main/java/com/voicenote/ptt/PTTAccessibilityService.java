@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.accessibilityservice.GestureDescription;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
@@ -162,47 +163,145 @@ public class PTTAccessibilityService extends AccessibilityService {
     }
 
     private void triggerOptionsMenu() {
-        // Hide the keyboard overlay using SoftKeyboardController (API 24+)
-        // so the screen tap can reach the Options area underneath
-        try {
-            getSoftKeyboardController().setShowMode(SHOW_MODE_HIDDEN);
-            Log.d(TAG, "Soft keyboard hidden via SoftKeyboardController");
-        } catch (Exception e) {
-            Log.w(TAG, "Could not hide keyboard: " + e.getMessage());
-        }
-
-        // Wait for keyboard to disappear, then tap bottom-right to open Options menu
+        // Search the Message+ UI for clickable nodes that open the attachment flow
+        // then fall back to screen tap, then to toast prompt
         handler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                Path tapPath = new Path();
-                tapPath.moveTo(200, 305);
-                GestureDescription.Builder builder = new GestureDescription.Builder();
-                builder.addStroke(new GestureDescription.StrokeDescription(tapPath, 0, 50));
-                boolean dispatched = dispatchGesture(builder.build(),
-                        new GestureResultCallback() {
-                            @Override
-                            public void onCompleted(GestureDescription gestureDescription) {
-                                Log.d(TAG, "Options menu tap gesture completed");
-                                restoreKeyboard();
-                            }
-                            @Override
-                            public void onCancelled(GestureDescription gestureDescription) {
-                                Log.w(TAG, "Options menu tap gesture cancelled — try pressing Options key");
-                                restoreKeyboard();
-                                handler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        Toast.makeText(PTTAccessibilityService.this,
-                                                "Press Options to attach voice note",
-                                                Toast.LENGTH_LONG).show();
-                                    }
-                                });
-                            }
-                        }, handler);
-                Log.d(TAG, "Options menu gesture dispatched: " + dispatched);
+                if (tryClickAttachButton()) return;
+                if (tryScreenTap()) return;
+                // Last resort: ask user to press Options
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        Toast.makeText(PTTAccessibilityService.this,
+                                "Press Options to attach voice note",
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
             }
-        }, 500);
+        }, 300);
+    }
+
+    private boolean tryClickAttachButton() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+
+        // Log the full tree for debugging
+        dumpNodeTree(root, 0);
+
+        // Look for clickable nodes that could trigger the attachment/options flow
+        String[] keywords = {"attach", "add", "option", "menu", "more", "clip"};
+        AccessibilityNodeInfo found = findClickableByKeyword(root, keywords);
+        if (found != null) {
+            Log.d(TAG, "Found attachment button — clicking it");
+            found.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            found.recycle();
+            root.recycle();
+            return true;
+        }
+
+        // Look for ImageButton/ImageView nodes that might be icon-only buttons
+        // (e.g. a "+" or paperclip with no text, only contentDescription)
+        AccessibilityNodeInfo iconBtn = findIconButton(root);
+        if (iconBtn != null) {
+            Log.d(TAG, "Found icon button — clicking it");
+            iconBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            iconBtn.recycle();
+            root.recycle();
+            return true;
+        }
+
+        root.recycle();
+        return false;
+    }
+
+    private AccessibilityNodeInfo findClickableByKeyword(AccessibilityNodeInfo node, String[] keywords) {
+        if (node == null) return null;
+
+        // Check this node's text and contentDescription
+        String text = node.getText() != null ? node.getText().toString().toLowerCase() : "";
+        String desc = node.getContentDescription() != null ? node.getContentDescription().toString().toLowerCase() : "";
+
+        for (String keyword : keywords) {
+            if (text.contains(keyword) || desc.contains(keyword)) {
+                if (node.isClickable()) {
+                    Log.d(TAG, "Keyword match (clickable): text='" + text + "' desc='" + desc + "'");
+                    return node;
+                }
+                // Try parent
+                AccessibilityNodeInfo parent = node.getParent();
+                if (parent != null && parent.isClickable()) {
+                    Log.d(TAG, "Keyword match (parent clickable): text='" + text + "' desc='" + desc + "'");
+                    return parent;
+                }
+                if (parent != null) parent.recycle();
+            }
+        }
+
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                AccessibilityNodeInfo result = findClickableByKeyword(child, keywords);
+                if (result != null) return result;
+                child.recycle();
+            }
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findIconButton(AccessibilityNodeInfo node) {
+        if (node == null) return null;
+        String cls = node.getClassName() != null ? node.getClassName().toString() : "";
+        if ((cls.contains("ImageButton") || cls.contains("ImageView")) && node.isClickable()) {
+            String desc = node.getContentDescription() != null ? node.getContentDescription().toString() : "";
+            Rect bounds = new Rect();
+            node.getBoundsInScreen(bounds);
+            // Look for buttons in the compose bar area (bottom half, small size)
+            if (bounds.top > 160 && bounds.width() < 80 && bounds.height() < 80) {
+                Log.d(TAG, "Icon button candidate: class=" + cls + " desc='" + desc +
+                        "' bounds=" + bounds);
+                return node;
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                AccessibilityNodeInfo result = findIconButton(child);
+                if (result != null) return result;
+                child.recycle();
+            }
+        }
+        return null;
+    }
+
+    private boolean tryScreenTap() {
+        // Hide keyboard and try tapping bottom-right
+        try {
+            getSoftKeyboardController().setShowMode(SHOW_MODE_HIDDEN);
+        } catch (Exception e) {}
+
+        Path tapPath = new Path();
+        tapPath.moveTo(200, 305);
+        GestureDescription.Builder builder = new GestureDescription.Builder();
+        builder.addStroke(new GestureDescription.StrokeDescription(tapPath, 0, 50));
+        final boolean[] succeeded = {false};
+        boolean dispatched = dispatchGesture(builder.build(),
+                new GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        Log.d(TAG, "Screen tap completed");
+                        succeeded[0] = true;
+                        restoreKeyboard();
+                    }
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        Log.w(TAG, "Screen tap cancelled");
+                        restoreKeyboard();
+                    }
+                }, handler);
+        Log.d(TAG, "Screen tap dispatched: " + dispatched);
+        return dispatched;
     }
 
     private void restoreKeyboard() {
@@ -211,12 +310,30 @@ public class PTTAccessibilityService extends AccessibilityService {
             public void run() {
                 try {
                     getSoftKeyboardController().setShowMode(SHOW_MODE_AUTO);
-                    Log.d(TAG, "Soft keyboard restored to auto mode");
-                } catch (Exception e) {
-                    Log.w(TAG, "Could not restore keyboard: " + e.getMessage());
-                }
+                } catch (Exception e) {}
             }
         }, 2000);
+    }
+
+    private void dumpNodeTree(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 10) return;
+        String indent = new String(new char[depth]).replace('\0', ' ');
+        String cls = node.getClassName() != null ? node.getClassName().toString() : "null";
+        String text = node.getText() != null ? node.getText().toString() : "";
+        String desc = node.getContentDescription() != null ? node.getContentDescription().toString() : "";
+        String viewId = node.getViewIdResourceName() != null ? node.getViewIdResourceName() : "";
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        Log.d(TAG, indent + cls + " click=" + node.isClickable() +
+                " text='" + text + "' desc='" + desc + "' id='" + viewId +
+                "' bounds=" + bounds);
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                dumpNodeTree(child, depth + 1);
+                child.recycle();
+            }
+        }
     }
 
     @Override
