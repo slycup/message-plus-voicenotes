@@ -49,6 +49,7 @@ public class PTTAccessibilityService extends AccessibilityService {
     private String currentRecordingPath = null;
     private Handler handler = new Handler();
     private String pendingGroupAttachment = null;
+    private int attachStep = 0; // 0=waiting for menu, 1=clicked Add Attachments, 2=clicked Audio, 3=clicked picker
 
     @Override
     public void onServiceConnected() {
@@ -86,47 +87,53 @@ public class PTTAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return;
 
-        // Look for menu items to auto-click through
-        AccessibilityNodeInfo target = findNodeByText(root, "Add Attachments");
-        if (target != null) {
-            Log.d(TAG, "Auto-clicking: Add Attachments");
-            clickNode(target);
-            root.recycle();
-            return;
-        }
-
-        target = findNodeByText(root, "Audio");
-        if (target != null) {
-            // Make sure this is in a menu, not in message content
-            AccessibilityNodeInfo parent = target.getParent();
-            if (parent != null) {
-                String parentClass = parent.getClassName() != null ? parent.getClassName().toString() : "";
-                if (parentClass.contains("RelativeLayout") || parentClass.contains("LinearLayout")) {
-                    Log.d(TAG, "Auto-clicking: Audio");
-                    clickNode(target);
-                    parent.recycle();
-                    root.recycle();
-                    return;
-                }
-                parent.recycle();
+        if (attachStep <= 0) {
+            AccessibilityNodeInfo target = findNodeByText(root, "Add Attachments");
+            if (target != null) {
+                Log.d(TAG, "Auto-clicking: Add Attachments");
+                attachStep = 1;
+                clickNode(target);
+                root.recycle();
+                return;
             }
-            target.recycle();
         }
 
-        // Look for our picker app in the "Open with" dialog
-        java.util.List<AccessibilityNodeInfo> allNodes =
-                root.findAccessibilityNodeInfosByText("Voicenotes");
-        if (allNodes != null) {
-            for (AccessibilityNodeInfo node : allNodes) {
-                CharSequence nodeText = node.getText();
-                if (nodeText != null && nodeText.toString().contains("Voicenotes")) {
-                    Log.d(TAG, "Auto-clicking: our audio picker (" + nodeText + ")");
-                    clickNode(node);
-                    pendingGroupAttachment = null;
-                    root.recycle();
-                    return;
+        if (attachStep <= 1) {
+            AccessibilityNodeInfo target = findNodeByText(root, "Audio");
+            if (target != null) {
+                AccessibilityNodeInfo parent = target.getParent();
+                if (parent != null) {
+                    String parentClass = parent.getClassName() != null ? parent.getClassName().toString() : "";
+                    if (parentClass.contains("RelativeLayout") || parentClass.contains("LinearLayout")) {
+                        Log.d(TAG, "Auto-clicking: Audio");
+                        attachStep = 2;
+                        clickNode(target);
+                        parent.recycle();
+                        root.recycle();
+                        return;
+                    }
+                    parent.recycle();
                 }
-                node.recycle();
+                target.recycle();
+            }
+        }
+
+        if (attachStep <= 2) {
+            java.util.List<AccessibilityNodeInfo> allNodes =
+                    root.findAccessibilityNodeInfosByText("Voicenotes");
+            if (allNodes != null) {
+                for (AccessibilityNodeInfo node : allNodes) {
+                    CharSequence nodeText = node.getText();
+                    if (nodeText != null && nodeText.toString().contains("Voicenotes")) {
+                        Log.d(TAG, "Auto-clicking: our audio picker (" + nodeText + ")");
+                        attachStep = 3;
+                        clickNode(node);
+                        pendingGroupAttachment = null;
+                        root.recycle();
+                        return;
+                    }
+                    node.recycle();
+                }
             }
         }
 
@@ -163,23 +170,54 @@ public class PTTAccessibilityService extends AccessibilityService {
     }
 
     private void triggerOptionsMenu() {
-        // Dump the UI tree to logcat for debugging (tag: PTTVoiceNote)
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root != null) {
-            Log.d(TAG, "=== Message+ UI tree dump ===");
-            dumpNodeTree(root, 0);
-            root.recycle();
+        // Hide the T9 keyboard so the bottom-right touch area is exposed
+        try {
+            getSoftKeyboardController().setShowMode(SHOW_MODE_HIDDEN);
+            Log.d(TAG, "Keyboard hidden for Options touch");
+        } catch (Exception e) {
+            Log.w(TAG, "Could not hide keyboard: " + e.getMessage());
         }
 
-        // Show toast — user presses Options key or touches bottom-right
-        handler.post(new Runnable() {
+        // Try tapping the bottom-right corner (235, 312) where the Options soft key is
+        handler.postDelayed(new Runnable() {
             @Override
             public void run() {
-                Toast.makeText(PTTAccessibilityService.this,
-                        "Press Options to attach voice note",
-                        Toast.LENGTH_LONG).show();
+                Path tapPath = new Path();
+                tapPath.moveTo(235, 312);
+                GestureDescription.Builder builder = new GestureDescription.Builder();
+                builder.addStroke(new GestureDescription.StrokeDescription(tapPath, 0, 100));
+                boolean dispatched = dispatchGesture(builder.build(),
+                        new GestureResultCallback() {
+                            @Override
+                            public void onCompleted(GestureDescription gestureDescription) {
+                                Log.d(TAG, "Options tap gesture COMPLETED at (235,312)");
+                            }
+                            @Override
+                            public void onCancelled(GestureDescription gestureDescription) {
+                                Log.w(TAG, "Options tap gesture cancelled at (235,312)");
+                                handler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        Toast.makeText(PTTAccessibilityService.this,
+                                                "Press Options to attach voice note",
+                                                Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            }
+                        }, handler);
+                Log.d(TAG, "Options tap dispatched: " + dispatched);
             }
-        });
+        }, 600);
+
+        // Restore keyboard after 8 seconds
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    getSoftKeyboardController().setShowMode(SHOW_MODE_AUTO);
+                } catch (Exception e) {}
+            }
+        }, 8000);
     }
 
     private void dumpNodeTree(AccessibilityNodeInfo node, int depth) {
@@ -322,6 +360,7 @@ public class PTTAccessibilityService extends AccessibilityService {
         if ("menu".equals(method)) {
             Log.d(TAG, "Menu mode — using menu attach for all chats");
             pendingGroupAttachment = currentRecordingPath;
+            attachStep = 0;
             prefs.edit().putString("pending_attachment", currentRecordingPath).apply();
             triggerOptionsMenu();
             return;
@@ -380,6 +419,7 @@ public class PTTAccessibilityService extends AccessibilityService {
             if (address != null && expectedMembers > 0 && foundCount < expectedMembers) {
                 Log.w(TAG, "Group has " + expectedMembers + " members but only found " + foundCount + " — using menu attach");
                 pendingGroupAttachment = currentRecordingPath;
+            attachStep = 0;
                 prefs.edit().putString("pending_attachment", currentRecordingPath).apply();
                 triggerOptionsMenu();
                 return;
