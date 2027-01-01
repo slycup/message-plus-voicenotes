@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     public static final String KEY_KEYCODE = "trigger_keycode";
     public static final String KEY_SCANCODE = "trigger_scancode";
     public static final String KEY_ATTACH_METHOD = "attach_method";
+    public static final String KEY_AUDIO_QUALITY = "audio_quality";
     public static final int DEFAULT_KEYCODE = 287;
     public static final int DEFAULT_SCANCODE = 231;
 
@@ -56,6 +57,14 @@ public class MainActivity extends Activity {
             "Quick — name lookup only, skips panel (fastest)"
     };
     private static final String[] ATTACH_SHORT = {"Auto", "Menu Always", "Quick"};
+
+    private static final String[] QUALITY_KEYS = {"low", "medium", "high"};
+    private static final String[] QUALITY_LABELS = {
+            "Low — AMR, ~1 KB/s (recommended for texting)",
+            "Medium — AMR-WB, ~3 KB/s (clearer voice)",
+            "High — AAC, ~8 KB/s (best clarity)"
+    };
+    private static final String[] QUALITY_SHORT = {"Low (AMR)", "Medium (AMR-WB)", "High (AAC)"};
 
     private static final int BG_DARK = 0xFF2D2D3A;
     private static final int BG_CARD = 0xFF3A3A4A;
@@ -69,6 +78,7 @@ public class MainActivity extends Activity {
     private TextView statusText;
     private TextView buttonInfoText;
     private TextView methodInfoText;
+    private TextView qualityInfoText;
     private TextView updateText;
     private Button setButtonBtn;
     private Button updateBtn;
@@ -199,6 +209,40 @@ public class MainActivity extends Activity {
         methodCard.addView(methodBtn);
         layout.addView(methodCard);
 
+        // --- Audio Quality card ---
+        LinearLayout qualityCard = makeCard();
+
+        TextView qualityLabel = new TextView(this);
+        qualityLabel.setText("Audio Quality");
+        qualityLabel.setTextSize(13);
+        qualityLabel.setTextColor(HIGHLIGHT);
+        qualityLabel.setTypeface(null, Typeface.BOLD);
+        qualityCard.addView(qualityLabel);
+
+        qualityInfoText = new TextView(this);
+        qualityInfoText.setTextSize(12);
+        qualityInfoText.setTextColor(TEXT_DIM);
+        qualityInfoText.setPadding(0, 2, 0, 4);
+        qualityCard.addView(qualityInfoText);
+
+        Button qualityBtn = makeSmallButton("Change Quality");
+        qualityBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                String current = prefs.getString(KEY_AUDIO_QUALITY, "low");
+                int idx = 0;
+                for (int i = 0; i < QUALITY_KEYS.length; i++) {
+                    if (QUALITY_KEYS[i].equals(current)) { idx = i; break; }
+                }
+                idx = (idx + 1) % QUALITY_KEYS.length;
+                prefs.edit().putString(KEY_AUDIO_QUALITY, QUALITY_KEYS[idx]).apply();
+                updateQualityInfo();
+            }
+        });
+        qualityCard.addView(qualityBtn);
+        layout.addView(qualityCard);
+
         // --- Setup card ---
         LinearLayout setupCard = makeCard();
 
@@ -253,7 +297,8 @@ public class MainActivity extends Activity {
         updateText = new TextView(this);
         updateText.setTextSize(14);
         updateText.setTextColor(TEXT_PRIMARY);
-        updateText.setText("Checking...");
+        updateText.setText("Press to check for updates");
+        updateText.setTextColor(TEXT_DIM);
         updateCard.addView(updateText);
 
         updateBtn = makeSmallButton("Check for Updates");
@@ -272,7 +317,7 @@ public class MainActivity extends Activity {
         updateStatus();
         updateButtonInfo();
         updateMethodInfo();
-        checkForUpdates();
+        updateQualityInfo();
 
         registerReceiver(onDownloadComplete, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
     }
@@ -499,6 +544,17 @@ public class MainActivity extends Activity {
         updateStatus();
         updateButtonInfo();
         updateMethodInfo();
+        updateQualityInfo();
+    }
+
+    private void updateQualityInfo() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String current = prefs.getString(KEY_AUDIO_QUALITY, "low");
+        int idx = 0;
+        for (int i = 0; i < QUALITY_KEYS.length; i++) {
+            if (QUALITY_KEYS[i].equals(current)) { idx = i; break; }
+        }
+        qualityInfoText.setText(QUALITY_SHORT[idx] + ": " + QUALITY_LABELS[idx]);
     }
 
     private void updateMethodInfo() {

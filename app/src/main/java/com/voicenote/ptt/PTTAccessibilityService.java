@@ -287,14 +287,40 @@ public class PTTAccessibilityService extends AccessibilityService {
         if (!dir.exists()) {
             dir.mkdirs();
         }
+        SharedPreferences qPrefs = getSharedPreferences("ptt_prefs", MODE_PRIVATE);
+        String quality = qPrefs.getString("audio_quality", "low");
+
+        String ext;
+        int outputFormat;
+        int encoder;
+        if ("high".equals(quality)) {
+            ext = ".m4a";
+            outputFormat = MediaRecorder.OutputFormat.MPEG_4;
+            encoder = MediaRecorder.AudioEncoder.AAC;
+        } else if ("medium".equals(quality)) {
+            ext = ".amr";
+            outputFormat = MediaRecorder.OutputFormat.AMR_WB;
+            encoder = MediaRecorder.AudioEncoder.AMR_WB;
+        } else {
+            ext = ".amr";
+            outputFormat = MediaRecorder.OutputFormat.AMR_NB;
+            encoder = MediaRecorder.AudioEncoder.AMR_NB;
+        }
+
         String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-        currentRecordingPath = new File(dir, "VN_" + timestamp + ".amr").getAbsolutePath();
+        currentRecordingPath = new File(dir, "VN_" + timestamp + ext).getAbsolutePath();
 
         try {
             recorder = new MediaRecorder();
             recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
-            recorder.setOutputFormat(MediaRecorder.OutputFormat.AMR_NB);
-            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB);
+            recorder.setOutputFormat(outputFormat);
+            recorder.setAudioEncoder(encoder);
+            if ("high".equals(quality)) {
+                recorder.setAudioSamplingRate(44100);
+                recorder.setAudioEncodingBitRate(64000);
+            } else if ("medium".equals(quality)) {
+                recorder.setAudioSamplingRate(16000);
+            }
             recorder.setOutputFile(currentRecordingPath);
             recorder.prepare();
             recorder.start();
@@ -797,8 +823,9 @@ public class PTTAccessibilityService extends AccessibilityService {
             File audioFile = new File(currentRecordingPath);
             Uri audioUri = Uri.fromFile(audioFile);
 
+            String mimeType = currentRecordingPath.endsWith(".m4a") ? "audio/mp4" : "audio/amr";
             Intent intent = new Intent(Intent.ACTION_SEND);
-            intent.setType("audio/amr");
+            intent.setType(mimeType);
             intent.putExtra(Intent.EXTRA_STREAM, audioUri);
             intent.setClassName(MSG_PLUS_PKG, COMPOSE_ACTIVITY);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
